@@ -60,7 +60,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
-          if npx wrangler r2 bucket list | grep -Eq '(^|[[:space:]])archive-files([[:space:]]|$)'; then
+          if npx wrangler r2 bucket list | grep -Fq 'archive-files'; then
             echo "R2 bucket archive-files already exists"
           else
             npx wrangler r2 bucket create archive-files
