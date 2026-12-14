@@ -1,70 +1,54 @@
 package com.unpainllama.archive
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
-fun NotesScreen(onUnlock: () -> Unit) {
-    var input by remember { mutableStateOf("") }
-    var notes by rememberSaveable { mutableStateOf(listOf<String>()) }
-    val keyboard = LocalSoftwareKeyboardController.current
-
-    fun submit() {
-        when {
-            BuildConfig.PASSPHRASE.isNotBlank() && input == BuildConfig.PASSPHRASE -> {
-                keyboard?.hide()
-                onUnlock()
-            }
-            input.isNotBlank() -> notes = listOf(input) + notes
-        }
-        input = ""
+fun NotesScreen(api: ArchiveApi) {
+    val scope = rememberCoroutineScope()
+    var notes by remember { mutableStateOf<List<String>>(emptyList()) }
+    var draft by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("Loading notes…") }
+    var loading by remember { mutableStateOf(true) }
+    LaunchedEffect(api) {
+        try { notes = withContext(Dispatchers.IO) { api.getNotes() }; status = "" }
+        catch (e: Exception) { status = e.message ?: "Unable to load notes" }
+        finally { loading = false }
     }
-
-    Scaffold { insets ->
-        Column(Modifier.padding(insets).padding(16.dp)) {
-            Text("Notes", style = MaterialTheme.typography.headlineMedium)
-            OutlinedTextField(
-                value = input,
-                onValueChange = { input = it },
-                placeholder = { Text("Write a note") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.None,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(onDone = { submit() }),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
-            )
-            if (notes.isEmpty()) {
-                Text("No notes yet", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            LazyColumn {
-                items(notes) { note ->
-                    Text(note, Modifier.fillMaxWidth().padding(vertical = 12.dp))
-                    HorizontalDivider()
+    Column(Modifier.fillMaxSize().padding(vertical = 12.dp)) {
+        OutlinedTextField(draft, { draft = it }, label = { Text("New note") }, modifier = Modifier.fillMaxWidth(), minLines = 2)
+        Button(onClick = {
+            val value = draft.trim()
+            if (value.isNotEmpty()) {
+                val updated = listOf(value) + notes
+                scope.launch {
+                    try { withContext(Dispatchers.IO) { api.saveNotes(updated) }; notes = updated; draft = ""; status = "Saved" }
+                    catch (e: Exception) { status = e.message ?: "Unable to save note" }
                 }
+            }
+        }, enabled = draft.isNotBlank() && !loading, modifier = Modifier.padding(top = 8.dp)) { Text("Save note") }
+        if (status.isNotBlank()) Text(status, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(vertical = 8.dp))
+        LazyColumn(Modifier.fillMaxSize()) {
+            itemsIndexed(notes) { index, note ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+                    Text(note, Modifier.weight(1f))
+                    TextButton(onClick = {
+                        val updated = notes.toMutableList().also { it.removeAt(index) }
+                        scope.launch {
+                            try { withContext(Dispatchers.IO) { api.saveNotes(updated) }; notes = updated; status = "Deleted" }
+                            catch (e: Exception) { status = e.message ?: "Unable to delete note" }
+                        }
+                    }) { Text("Delete") }
+                }
+                HorizontalDivider()
             }
         }
     }

@@ -35,10 +35,25 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  worker-test:
+    name: Test Cloudflare Worker
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Worker dependencies
+        working-directory: worker
+        run: npm install
+      - name: Run Worker tests
+        working-directory: worker
+        run: npm test
+
   deploy-worker:
     name: Deploy Cloudflare Worker and ensure R2 bucket
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: android
+    needs: [android, worker-test]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

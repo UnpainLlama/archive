@@ -1,39 +1,38 @@
 # Archive
 
-Native Android app built with Kotlin and Jetpack Compose, with a Cloudflare Worker API backed by R2.
+Private Android cloud archive backed by Cloudflare Workers and R2.
 
-## Project layout
+## Features
+- Android file browser with folder navigation.
+- Upload, download and delete files.
+- Image gallery displays real image objects from R2.
+- Notes persist in R2.
+- Password login exchanges the password for a signed, expiring bearer token.
+- GitHub Actions builds the APK and deploys the Worker.
 
-- `app/` — Android application.
-- `worker/` — authenticated Cloudflare Worker API for object listing, upload, download, and deletion.
-- `.github/workflows/ci-deploy.yml` — Android build validation and Worker deployment.
+## Cloudflare setup
+1. Create the R2 bucket named `archive-files`.
+2. Deploy from `worker/` with `npm install && npm run deploy`.
+3. Set a long, unique Worker secret: `npx wrangler secret put WORKER_SECRET`.
+4. The secret is the Archive sign-in password. It is never embedded in the APK; login exchanges it over HTTPS for a 12-hour signed token.
+5. Record the HTTPS URL printed by Wrangler, usually `https://archive-r2-api.<account-subdomain>.workers.dev`.
 
-## Android
+GitHub Actions needs repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `WORKER_SECRET`. The Cloudflare token requires Workers Scripts:Edit and R2 Storage:Edit.
 
-Requires JDK 17 and Android SDK 35. Run:
+## Android build
+Set `ARCHIVE_WORKER_URL` as an environment variable or Gradle property, or pass `-PARCHIVE_WORKER_URL=https://...` to Gradle. If omitted, enter the HTTPS Worker URL on the sign-in screen, then enter the Worker secret.
 
-```sh
-gradle :app:assembleDebug
-```
+## API
+- `GET /health`
+- `POST /auth/login` with `{"password":"..."}`
+- `GET /list?prefix=folder/`
+- `GET /object/<key>`
+- `PUT /object/<key>`
+- `DELETE /object/<key>`
+- `GET /notes`
+- `PUT /notes` with `{"notes":["..."]}`
 
-Set `ARCHIVE_PASSPHRASE` in your environment to configure the local UI unlock phrase. The UI phrase is not a substitute for device security or server-side authorization.
+System notes are stored under `.archive/` and hidden from normal listings. Run Worker tests with `cd worker && npm test`.
 
-## Current integration status
-
-The Android screens in this imported ZIP are still a UI prototype with placeholder storage/gallery data. The Worker API is committed and ready to deploy, but the Android app does not yet call it; no R2 credentials or Worker secret are compiled into the APK.
-
-## Cloudflare R2 Worker
-
-See [worker/README.md](worker/README.md) for local development, R2 bucket setup, secrets, and deployment.
-
-## GitHub Actions setup
-
-Add repository secrets:
-
-- `CLOUDFLARE_API_TOKEN` — Cloudflare API token with Workers Scripts:Edit and R2 Storage:Edit permissions for the account.
-- `CLOUDFLARE_ACCOUNT_ID` — Cloudflare account ID.
-- `WORKER_SECRET` — long random Bearer secret used by the Worker.
-
-The workflow builds the Android debug APK on pushes and deploys the Worker from the default branch after a successful build. The R2 bucket is provisioned by the workflow if it does not already exist.
-
-**Security:** a shared Bearer secret embedded in an Android APK can be extracted. Do not ship a shared Worker secret in a publicly distributed APK. For multi-user/public distribution, replace the shared-secret model with per-user authentication and short-lived tokens.
+## Security and limitations
+Use a unique high-entropy Worker secret. Tokens expire after 12 hours and are stored in Android private app preferences; Android backup is disabled. This is a single-user password-gated archive, not a multi-user identity system. Upload and download currently buffer file contents in memory; very large files should use streaming transfers.

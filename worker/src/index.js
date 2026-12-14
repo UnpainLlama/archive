@@ -1,70 +1,18 @@
-const DEFAULT_CORS_ORIGIN = "*";
-function corsHeaders(request, env) {
-  const requestedOrigin = request.headers.get("Origin");
-  const allowedOrigin = env.CORS_ORIGIN || DEFAULT_CORS_ORIGIN;
-  const origin = allowedOrigin === "*" || allowedOrigin === requestedOrigin ? allowedOrigin : "null";
-  return {
-    "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Methods": "GET, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Authorization, Content-Type",
-    "Access-Control-Max-Age": "86400",
-    Vary: "Origin",
-  };
-}
-function json(data, status, headers) {
-  return new Response(JSON.stringify(data), {status, headers:{...headers,"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
-}
-function objectKeyFromPath(pathname) {
-  const encoded = pathname.slice("/object/".length);
-  if (!encoded) return null;
-  try {
-    const key = decodeURIComponent(encoded);
-    return key && !key.includes("\0") && !key.startsWith("/") ? key : null;
-  } catch { return null; }
-}
-export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    const headers = corsHeaders(request, env);
-    if (request.method === "OPTIONS") return new Response(null,{status:204,headers});
-    if (!env.WORKER_SECRET) return json({error:"Worker secret is not configured"},500,headers);
-    if (request.headers.get("Authorization") !== `Bearer ${env.WORKER_SECRET}`) return json({error:"Unauthorized"},401,headers);
-    try {
-      if (url.pathname === "/list" && request.method === "GET") {
-        const prefix=url.searchParams.get("prefix")??"";
-        const cursor=url.searchParams.get("cursor")||undefined;
-        const result=await env.BUCKET.list({prefix,cursor,limit:1000});
-        return json({objects:result.objects.map(o=>({name:o.key,size:o.size,lastModified:o.uploaded.toISOString()})),truncated:result.truncated,cursor:result.truncated?result.cursor:null},200,headers);
-      }
-      if (url.pathname.startsWith("/object/")) {
-        const key=objectKeyFromPath(url.pathname);
-        if (!key) return json({error:"A valid object key is required"},400,headers);
-        if (request.method==="GET") {
-          const object=await env.BUCKET.get(key);
-          if (!object) return json({error:"Object not found"},404,headers);
-          const responseHeaders=new Headers(headers);
-          object.writeHttpMetadata(responseHeaders);
-          responseHeaders.set("ETag",object.httpEtag);
-          responseHeaders.set("Content-Length",String(object.size));
-          responseHeaders.set("Cache-Control","private, no-store");
-          return new Response(object.body,{status:200,headers:responseHeaders});
-        }
-        if (request.method==="PUT") {
-          if (!request.body) return json({error:"Request body is required"},400,headers);
-          const contentType=request.headers.get("Content-Type")||"application/octet-stream";
-          await env.BUCKET.put(key,request.body,{httpMetadata:{contentType}});
-          return json({key,uploaded:true},201,headers);
-        }
-        if (request.method==="DELETE") {
-          await env.BUCKET.delete(key);
-          return json({key,deleted:true},200,headers);
-        }
-        return json({error:"Method not allowed"},405,{...headers,Allow:"GET, PUT, DELETE, OPTIONS"});
-      }
-      return json({error:"Not found"},404,headers);
-    } catch(error) {
-      console.error("R2 request failed",error);
-      return json({error:"Internal server error"},500,headers);
-    }
-  },
-};
+const TTL=43200, SYSTEM=".archive/";
+const cors=(r,e)=>{const o=e.CORS_ORIGIN||"*",a=r.headers.get("Origin");return {"Access-Control-Allow-Origin":o==="*"||o===a?o:"null","Access-Control-Allow-Methods":"GET, PUT, DELETE, POST, OPTIONS","Access-Control-Allow-Headers":"Authorization, Content-Type","Access-Control-Max-Age":"86400",Vary:"Origin"}};
+const json=(d,s,h)=>new Response(JSON.stringify(d),{status:s,headers:{...h,"Content-Type":"application/json; charset=utf-8","Cache-Control":"no-store"}});
+const b64=b=>btoa(String.fromCharCode(...b)).replace(/\+/g,"-").replace(/\//g,"_").replace(/=+$/g,"");
+const un64=s=>Uint8Array.from(atob(s.replace(/-/g,"+").replace(/_/g,"/")+"=".repeat((4-s.length%4)%4)),c=>c.charCodeAt(0));
+async function sign(v,k){const key=await crypto.subtle.importKey("raw",new TextEncoder().encode(k),{name:"HMAC",hash:"SHA-256"},false,["sign"]);return b64(new Uint8Array(await crypto.subtle.sign("HMAC",key,new TextEncoder().encode(v))))}
+async function issueToken(secret){const p=b64(new TextEncoder().encode(JSON.stringify({sub:"archive-user",exp:Math.floor(Date.now()/1000)+TTL})));return p+"."+await sign(p,secret)}
+async function validToken(h,secret){if(!h?.startsWith("Bearer "))return false;const a=h.slice(7).split(".");if(a.length!==2)return false;const sig=await sign(a[0],secret);if(sig.length!==a[1].length)return false;let x=0;for(let i=0;i<sig.length;i++)x|=sig.charCodeAt(i)^a[1].charCodeAt(i);if(x)return false;try{const p=JSON.parse(new TextDecoder().decode(un64(a[0])));return p.sub==="archive-user"&&p.exp>Math.floor(Date.now()/1000)}catch{return false}}
+function keyFromPath(path){try{const k=decodeURIComponent(path.slice(8));return k&&!k.includes("\0")&&!k.startsWith("/")&&!k.startsWith(SYSTEM)&&!k.split("/").includes("..")?k:null}catch{return null}}
+export default {async fetch(req,env){const u=new URL(req.url),h=cors(req,env);if(req.method==="OPTIONS")return new Response(null,{status:204,headers:h});if(!env.WORKER_SECRET)return json({error:"Worker secret is not configured"},500,h);if(u.pathname==="/health")return json({ok:true,service:"archive-r2-api"},200,h);
+if(u.pathname==="/auth/login"&&req.method==="POST"){try{const p=await req.json(),v=typeof p.password==="string"?p.password:"",s=env.WORKER_SECRET;if(!v||v.length!==s.length)return json({error:"Invalid credentials"},401,h);let d=0;for(let i=0;i<v.length;i++)d|=v.charCodeAt(i)^s.charCodeAt(i);if(d)return json({error:"Invalid credentials"},401,h);return json({token:await issueToken(s),expiresIn:TTL},200,h)}catch{return json({error:"Invalid login request"},400,h)}}
+if(!await validToken(req.headers.get("Authorization"),env.WORKER_SECRET))return json({error:"Unauthorized"},401,h);
+try{if(u.pathname==="/list"&&req.method==="GET"){const prefix=u.searchParams.get("prefix")||"",cursor=u.searchParams.get("cursor")||undefined;if(prefix.startsWith("/")||prefix.startsWith(SYSTEM)||prefix.split("/").includes(".."))return json({error:"Invalid prefix"},400,h);const r=await env.BUCKET.list({prefix,cursor,delimiter:"/",limit:1000});return json({folders:(r.delimitedPrefixes||[]).filter(x=>!x.startsWith(SYSTEM)),objects:r.objects.filter(x=>!x.key.startsWith(SYSTEM)).map(x=>({name:x.key,size:x.size,lastModified:x.uploaded.toISOString()})),truncated:r.truncated,cursor:r.truncated?r.cursor:null},200,h)}
+if(u.pathname==="/notes"&&req.method==="GET"){const o=await env.BUCKET.get(SYSTEM+"notes.json");if(!o)return json({notes:[]},200,h);try{return json({notes:JSON.parse(await o.text())},200,h)}catch{return json({notes:[]},200,h)}}
+if(u.pathname==="/notes"&&req.method==="PUT"){const p=await req.json();if(!Array.isArray(p.notes)||p.notes.length>2000||p.notes.some(n=>typeof n!=="string"||n.length>20000))return json({error:"Invalid notes payload"},400,h);await env.BUCKET.put(SYSTEM+"notes.json",JSON.stringify(p.notes),{httpMetadata:{contentType:"application/json"}});return json({saved:true,count:p.notes.length},200,h)}
+if(u.pathname.startsWith("/object/")){const k=keyFromPath(u.pathname);if(!k)return json({error:"Invalid object key"},400,h);if(req.method==="GET"){const o=await env.BUCKET.get(k);if(!o)return json({error:"Object not found"},404,h);const rh=new Headers(h);o.writeHttpMetadata(rh);rh.set("ETag",o.httpEtag);rh.set("Content-Length",String(o.size));rh.set("Cache-Control","private, no-store");return new Response(o.body,{headers:rh})}if(req.method==="PUT"){if(!req.body)return json({error:"Request body required"},400,h);await env.BUCKET.put(k,req.body,{httpMetadata:{contentType:req.headers.get("Content-Type")||"application/octet-stream"}});return json({key:k,uploaded:true},201,h)}if(req.method==="DELETE"){await env.BUCKET.delete(k);return json({key:k,deleted:true},200,h)}return json({error:"Method not allowed"},405,h)}
+return json({error:"Not found"},404,h)}catch(e){console.error("R2 request failed",e);return json({error:"Internal server error"},500,h)}}};
+export {issueToken,validToken,keyFromPath};
