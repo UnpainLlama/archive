@@ -1,40 +1,36 @@
-# R2 Worker
+# Cloudflare Worker + R2
 
-A minimal authenticated HTTP API in front of Cloudflare R2. The Android client only needs the Worker URL and the shared Bearer secret; it never receives R2 credentials.
-
-## Configure
-
-1. Install Node.js, then run `npm install` from this directory.
-2. Create an R2 bucket in Cloudflare and replace `YOUR_R2_BUCKET_NAME` in `wrangler.toml` with its name.
-3. Copy `.dev.vars.example` to `.dev.vars` and set a long random `WORKER_SECRET`. The real `.dev.vars` file is ignored by Git.
-
-## Run locally
-
-```sh
-npm run dev
-```
-
-Wrangler loads `WORKER_SECRET` from `.dev.vars` and exposes the R2 binding defined in `wrangler.toml`.
-
-## Deploy
-
-Authenticate Wrangler if needed, then deploy the Worker secret and code:
-
-```sh
-npx wrangler login
-npx wrangler secret put WORKER_SECRET
-npm run deploy
-```
-
-Enter the same secret value used by the Android client when prompted. Keep it out of source control and client logs. Restrict CORS to the app's actual origin before production if the client uses an origin that sends browser CORS requests.
+Minimal JSON/binary API using the native Workers R2 binding. No AWS SDK.
 
 ## API
+All routes require `Authorization: Bearer <WORKER_SECRET>`.
 
-All endpoints require `Authorization: Bearer <WORKER_SECRET>`.
+| Method | Path | Behavior |
+| --- | --- | --- |
+| GET | `/list?prefix=photos/&cursor=...` | Lists up to 1,000 objects and returns a continuation cursor when truncated. |
+| GET | `/object/<key>` | Streams an object from R2. |
+| PUT | `/object/<key>` | Streams request body into R2; pass MIME type in `Content-Type`. |
+| DELETE | `/object/<key>` | Deletes an object. |
 
-- `GET /list?prefix=folder/` — returns `objects` with `name`, `size`, and `lastModified`, plus `truncated` and a `cursor` for pagination. Pass the returned cursor as `?cursor=...` to fetch the next page.
-- `GET /object/<key>` — streams the object body.
-- `PUT /object/<key>` — uploads the raw request body. Set `Content-Type` to the object's MIME type.
-- `DELETE /object/<key>` — deletes the object.
+List responses contain `objects` with `name`, `size`, and `lastModified`, plus `truncated` and `cursor`. Percent-encode reserved characters in keys.
 
-Object keys containing reserved URL characters must be percent-encoded. CORS currently allows all origins for development; it does not enable credentialed cross-origin requests.
+## Local development
+1. Install Node.js 22+.
+2. Create the R2 bucket `archive-files` in Cloudflare, or run `npx wrangler login` and `npx wrangler r2 bucket create archive-files`.
+3. Run `npm install`.
+4. Copy `.dev.vars.example` to `.dev.vars` and set a long random `WORKER_SECRET`.
+5. Run `npm run dev`.
+
+Wrangler uses local R2 simulation by default. Do not use `--remote` unless you intend to access the live bucket.
+
+## Deploy
+Run `npx wrangler secret put WORKER_SECRET`, then `npm run deploy`. The Cloudflare token needs Workers Scripts:Edit and R2 Storage:Edit. The Worker uses its `workers.dev` URL unless you configure a custom domain.
+
+## GitHub Actions
+Add repository secrets `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`, and `WORKER_SECRET`. The workflow builds the Android debug APK on pushes and deploys the Worker from `main` after a successful build. It creates `archive-files` if it is not listed.
+
+## Security
+- Never commit `.dev.vars` or real secrets.
+- A shared Bearer secret embedded in an APK can be extracted. Never put `WORKER_SECRET` in the app. Public/multi-user distribution needs per-user authentication and short-lived tokens.
+- CORS is not authentication. Default `*` is for development; set `CORS_ORIGIN` to a browser origin where applicable. Native Android clients do not enforce browser CORS.
+- This is a single-tenant API: the secret grants full list/read/write/delete access to the bucket.
