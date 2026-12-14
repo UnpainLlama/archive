@@ -18,6 +18,10 @@ gradle :app:assembleDebug
 
 Set `ARCHIVE_PASSPHRASE` in your environment to configure the local UI unlock phrase. The UI phrase is not a substitute for device security or server-side authorization.
 
+## Current integration status
+
+The Android screens in this imported ZIP are still a UI prototype with placeholder storage/gallery data. The Worker API is committed and ready to deploy, but the Android app does not yet call it; no R2 credentials or Worker secret are compiled into the APK.
+
 ## Cloudflare R2 Worker
 
 See [worker/README.md](worker/README.md) for local development, R2 bucket setup, secrets, and deployment.
