@@ -1,7 +1,11 @@
-name = "archive-r2-worker"
+name = "archive-r2-api"
 main = "src/index.js"
 compatibility_date = "2026-12-14"
+workers_dev = true
 
 [[r2_buckets]]
 binding = "BUCKET"
-bucket_name = "YOUR_R2_BUCKET_NAME"
+bucket_name = "archive-files"
+
+[observability]
+enabled = true
