@@ -1,0 +1,13 @@
+.gradle/
+.idea/
+build/
+local.properties
+*.apk
+*.aab
+*.keystore
+*.jks
+worker/node_modules/
+worker/.wrangler/
+worker/.dev.vars
+worker/.dev.vars.*
+!worker/.dev.vars.example
