@@ -1,155 +1,145 @@
 package com.unpainllama.archive
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.addPathNodes
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.DecimalFormat
 
-private val Background = Color(0xFF0E1420)
-private val Surface = Color(0xFF182033)
-private val Blue = Color(0xFF4C9AFF)
-private val Muted = Color(0xFF8E96A8)
-private const val USED_FRACTION = 0.65f
-private const val USED_LABEL = "24.8 GB"
+private enum class ArchiveTab { FILES, PHOTOS, NOTES }
 
-private class Action(val label: String, val icon: ImageVector, val tint: Color, val card: Color)
-private val FolderIcon = icon("M4,4h5l2,2.5h9a2,2 0 0 1 2,2V18a2,2 0 0 1 -2,2H4a2,2 0 0 1 -2,-2V6a2,2 0 0 1 2,-2z", filled = true)
-private val UploadIcon = icon("M12,15V4M7,9l5,-5l5,5M4,15v5h16v-5")
-private val PhotoIcon = icon("M5,3h14a2,2 0 0 1 2,2v14a2,2 0 0 1 -2,2H5a2,2 0 0 1 -2,-2V5a2,2 0 0 1 2,-2zM8.5,7a1.5,1.5 0 1 1 -0.01,0zM21,15l-5,-5L5,21")
-private val DocumentIcon = icon("M6,2h8l6,6v12a2,2 0 0 1 -2,2H6a2,2 0 0 1 -2,-2V4a2,2 0 0 1 2,-2zM14,2v6h6M8,13h8M8,17h8")
-private val CloudIcon = icon("M17.5,19H9a7,7 0 1 1 6.71,-9h1.79a4.5,4.5 0 1 1 0,9z")
-private val actions = listOf(
-    Action("Browse Files", FolderIcon, Blue, Color(0xFF192846)),
-    Action("Upload", UploadIcon, Color(0xFFA78BFA), Color(0xFF282245)),
-    Action("Photos", PhotoIcon, Color(0xFF3DD598), Color(0xFF132E2B)),
-    Action("Documents", DocumentIcon, Color(0xFFFF9F55), Color(0xFF35241D)),
-)
-private val folders = listOf("Photos" to 12, "Documents" to 8, "Work" to 6, "Personal" to 10)
-
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun FileManagerScreen(onOpenPhotos: () -> Unit) {
-    Column(
-        Modifier.fillMaxSize().background(Background).safeDrawingPadding()
-            .verticalScroll(rememberScrollState()).padding(22.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        StorageRing(Modifier.align(Alignment.CenterHorizontally))
-        Spacer(Modifier.height(4.dp))
-        actions.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                pair.forEach { action ->
-                    ActionCard(action, Modifier.weight(1f), onOpenPhotos.takeIf { action.label == "Photos" })
-                }
+fun FileManagerScreen(api: ArchiveApi, onLogout: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var tab by remember { mutableStateOf(ArchiveTab.FILES) }
+    var prefix by remember { mutableStateOf("") }
+    var entries by remember { mutableStateOf<List<ArchiveEntry>>(emptyList()) }
+    var busy by remember { mutableStateOf(false) }
+    var message by remember { mutableStateOf("") }
+    var pendingDownload by remember { mutableStateOf("") }
+
+    fun refresh() {
+        busy = true
+        scope.launch {
+            try { entries = withContext(Dispatchers.IO) { api.list(prefix) }; message = "" }
+            catch (e: Exception) { message = e.message ?: "Unable to load files" }
+            finally { busy = false }
+        }
+    }
+    BackHandler(enabled = prefix.isNotBlank() && tab == ArchiveTab.FILES) {
+        prefix = prefix.trimEnd('/').substringBeforeLast('/', "").let { if (it.isBlank()) "" else "$it/" }
+    }
+    val uploadPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            busy = true
+            scope.launch {
+                try {
+                    val name = queryDisplayName(context, uri)
+                    val bytes = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Cannot read selected file") }
+                    withContext(Dispatchers.IO) { api.upload(prefix + name, bytes, context.contentResolver.getType(uri) ?: "application/octet-stream") }
+                    message = "Uploaded $name"
+                    refresh()
+                } catch (e: Exception) { message = e.message ?: "Upload failed" }
+                finally { busy = false }
             }
         }
-        Text("Folders", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
-        folders.chunked(2).forEach { pair ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                pair.forEach { (name, count) ->
-                    FolderCard(name, count, Modifier.weight(1f), onOpenPhotos.takeIf { name == "Photos" })
-                }
+    }
+    val downloadPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri ->
+        if (uri != null && pendingDownload.isNotBlank()) {
+            busy = true
+            scope.launch {
+                try {
+                    val bytes = withContext(Dispatchers.IO) { api.download(pendingDownload) }
+                    withContext(Dispatchers.IO) { context.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("Cannot write destination") }
+                    message = "Downloaded ${pendingDownload.substringAfterLast('/')}"
+                } catch (e: Exception) { message = e.message ?: "Download failed" }
+                finally { busy = false; pendingDownload = "" }
             }
         }
-        CloudFooter()
     }
-}
 
-@Composable
-private fun StorageRing(modifier: Modifier = Modifier) {
-    Box(modifier.size(140.dp), contentAlignment = Alignment.Center) {
-        Canvas(Modifier.fillMaxSize()) {
-            val width = 10.dp.toPx()
-            val stroke = Stroke(width, cap = StrokeCap.Round)
-            val topLeft = androidx.compose.ui.geometry.Offset(width / 2, width / 2)
-            val arc = androidx.compose.ui.geometry.Size(size.width - width, size.height - width)
-            drawArc(Surface, 0f, 360f, false, topLeft, arc, style = stroke)
-            drawArc(Blue, -90f, 360f * USED_FRACTION, false, topLeft, arc, style = stroke)
+    LaunchedEffect(prefix) { refresh() }
+    val visibleEntries = if (tab == ArchiveTab.PHOTOS) entries.filter { !it.isFolder && it.key.isImageFile() } else entries
+    Scaffold(
+        topBar = {
+            Column {
+                TopAppBar(title = { Text("Archive") }, actions = {
+                    TextButton(onClick = { refresh() }) { Text("Refresh") }
+                    TextButton(onClick = onLogout) { Text("Sign out") }
+                })
+                TabRow(selectedTabIndex = tab.ordinal) {
+                    Tab(tab == ArchiveTab.FILES, { tab = ArchiveTab.FILES }, text = { Text("Files") })
+                    Tab(tab == ArchiveTab.PHOTOS, { tab = ArchiveTab.PHOTOS }, text = { Text("Photos") })
+                    Tab(tab == ArchiveTab.NOTES, { tab = ArchiveTab.NOTES }, text = { Text("Notes") })
+                }
+            }
+        },
+        floatingActionButton = { if (tab == ArchiveTab.FILES) FloatingActionButton(onClick = { uploadPicker.launch(arrayOf("*/*")) }) { Text("+") } },
+    ) { insets ->
+        Column(Modifier.fillMaxSize().padding(insets).padding(horizontal = 16.dp)) {
+            if (message.isNotBlank()) Text(message, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(vertical = 8.dp))
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            when (tab) {
+                ArchiveTab.FILES -> {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (prefix.isBlank()) "All files" else prefix, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                        if (prefix.isNotBlank()) TextButton(onClick = { prefix = prefix.trimEnd('/').substringBeforeLast('/', "").let { if (it.isBlank()) "" else "$it/" } }) { Text("Up") }
+                    }
+                    if (!busy && entries.isEmpty()) Text("This folder is empty. Use + to upload a file.", color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 16.dp))
+                    LazyColumn {
+                        items(visibleEntries, key = { it.key }) { entry ->
+                            Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Column(Modifier.weight(1f).clickable {
+                                    if (entry.isFolder) prefix = entry.key
+                                    else { pendingDownload = entry.key; downloadPicker.launch(entry.displayName) }
+                                }.padding(vertical = 8.dp)) {
+                                    Text((if (entry.isFolder) "📁 " else "📄 ") + entry.displayName, style = MaterialTheme.typography.bodyLarge)
+                                    if (!entry.isFolder) Text("${formatSize(entry.size)} · ${entry.lastModified.take(10)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                if (!entry.isFolder) TextButton(onClick = {
+                                    scope.launch {
+                                        try { withContext(Dispatchers.IO) { api.delete(entry.key) }; message = "Deleted ${entry.displayName}"; refresh() }
+                                        catch (e: Exception) { message = e.message ?: "Delete failed" }
+                                    }
+                                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+                            }
+                            HorizontalDivider()
+                        }
+                    }
+                }
+                ArchiveTab.PHOTOS -> GalleryScreen(api, visibleEntries)
+                ArchiveTab.NOTES -> NotesScreen(api)
+            }
         }
-        Text(USED_LABEL, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
     }
 }
 
-@Composable
-private fun ActionCard(action: Action, modifier: Modifier, onClick: (() -> Unit)?) {
-    Column(
-        modifier.clip(RoundedCornerShape(18.dp)).background(action.card)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .heightIn(min = 122.dp).padding(12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(action.icon, contentDescription = null, tint = action.tint, modifier = Modifier.size(34.dp))
-        Spacer(Modifier.height(10.dp))
-        Text(action.label, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+private fun queryDisplayName(context: Context, uri: Uri): String {
+    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+        if (cursor.moveToFirst()) return cursor.getString(0).substringAfterLast('/').ifBlank { "upload-${System.currentTimeMillis()}" }
     }
+    return uri.lastPathSegment?.substringAfterLast('/') ?: "upload-${System.currentTimeMillis()}"
 }
-
-@Composable
-private fun FolderCard(name: String, count: Int, modifier: Modifier, onClick: (() -> Unit)?) {
-    Column(
-        modifier.clip(RoundedCornerShape(14.dp)).background(Surface)
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(16.dp),
-    ) {
-        Icon(FolderIcon, contentDescription = null, tint = Blue, modifier = Modifier.size(34.dp))
-        Spacer(Modifier.height(8.dp))
-        Text(name, color = Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-        Text("$count items", color = Muted, fontSize = 13.sp)
-    }
-}
-
-@Composable
-private fun CloudFooter() {
-    Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp))
-            .background(Color(0xFF161D2E)).padding(vertical = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(CloudIcon, contentDescription = null, tint = Blue, modifier = Modifier.size(34.dp))
-        Spacer(Modifier.height(6.dp))
-        Text("Your files, anywhere", color = Muted, fontSize = 13.sp)
-    }
-}
-
-private fun icon(path: String, filled: Boolean = false): ImageVector {
-    val paint = SolidColor(Color.Black)
-    return ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
-        .addPath(
-            pathData = addPathNodes(path),
-            fill = if (filled) paint else null,
-            stroke = if (filled) null else paint,
-            strokeLineWidth = 2f,
-            strokeLineCap = StrokeCap.Round,
-            strokeLineJoin = StrokeJoin.Round,
-        ).build()
+private fun String.isImageFile(): Boolean = substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "avif")
+private fun formatSize(bytes: Long): String = when {
+    bytes < 1024 -> "$bytes B"
+    bytes < 1024 * 1024 -> "${DecimalFormat("#,##0.0").format(bytes / 1024.0)} KB"
+    else -> "${DecimalFormat("#,##0.0").format(bytes / (1024.0 * 1024.0))} MB"
 }
