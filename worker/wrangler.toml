@@ -1,0 +1,7 @@
+name = "archive-r2-worker"
+main = "src/index.js"
+compatibility_date = "2026-12-14"
+
+[[r2_buckets]]
+binding = "BUCKET"
+bucket_name = "YOUR_R2_BUCKET_NAME"
