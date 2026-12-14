@@ -3,7 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
-val workerUrl = providers.gradleProperty("ARCHIVE_WORKER_URL").orElse(providers.environmentVariable("ARCHIVE_WORKER_URL")).getOrElse("")
+val workerUrl = providers.gradleProperty("ARCHIVE_WORKER_URL")
+    .orElse(providers.environmentVariable("ARCHIVE_WORKER_URL"))
+    .getOrElse("https://archive-r2-api.unpainllama.workers.dev")
 val escapedWorkerUrl = workerUrl.replace("\\", "\\\\").replace("\"", "\\\"")
 android {
     namespace = "com.unpainllama.archive"
@@ -12,8 +14,8 @@ android {
         applicationId = "com.unpainllama.archive"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
         buildConfigField("String", "WORKER_BASE_URL", "\"$escapedWorkerUrl\"")
     }
     buildTypes { release { isMinifyEnabled = true; isShrinkResources = true; proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt")) } }

@@ -28,15 +28,27 @@ class ArchiveApi(baseUrl: String, private val token: String) {
         return response
     }
     fun list(prefix: String): List<ArchiveEntry> {
-        execute(request("/list?prefix=" + Uri.encode(prefix)).get().build()).use { response ->
-            val data = JSONObject(response.body?.string().orEmpty())
-            val result = mutableListOf<ArchiveEntry>()
-            val folders = data.optJSONArray("folders") ?: JSONArray()
-            for (i in 0 until folders.length()) result += ArchiveEntry(folders.getString(i), 0, "", true)
-            val objects = data.optJSONArray("objects") ?: JSONArray()
-            for (i in 0 until objects.length()) { val item = objects.getJSONObject(i); result += ArchiveEntry(item.getString("name"), item.optLong("size"), item.optString("lastModified")) }
-            return result
-        }
+        val all = linkedMapOf<String, ArchiveEntry>()
+        var cursor: String? = null
+        do {
+            val cursorQuery = cursor?.let { "&cursor=" + Uri.encode(it) }.orEmpty()
+            execute(request("/list?prefix=" + Uri.encode(prefix) + cursorQuery).get().build()).use { response ->
+                val data = JSONObject(response.body?.string().orEmpty())
+                val folders = data.optJSONArray("folders") ?: JSONArray()
+                for (i in 0 until folders.length()) {
+                    val key = folders.getString(i)
+                    all[key] = ArchiveEntry(key, 0, "", true)
+                }
+                val objects = data.optJSONArray("objects") ?: JSONArray()
+                for (i in 0 until objects.length()) {
+                    val item = objects.getJSONObject(i)
+                    val key = item.getString("name")
+                    all[key] = ArchiveEntry(key, item.optLong("size"), item.optString("lastModified"))
+                }
+                cursor = if (data.optBoolean("truncated")) data.optString("cursor").takeIf { it.isNotBlank() && it != "null" } else null
+            }
+        } while (cursor != null)
+        return all.values.toList()
     }
     fun upload(key: String, bytes: ByteArray, mime: String) {
         execute(request("/object/" + Uri.encode(key, "/")).put(bytes.toRequestBody(mime.toMediaType())).build()).use { }
